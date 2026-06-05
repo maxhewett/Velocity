@@ -16,7 +16,7 @@ struct SidePanelWindowPresenter: NSViewRepresentable {
 
     func updateNSView(_ view: NSView, context: Context) {
         context.coordinator.hostView = view
-        context.coordinator.update(overlay: store.activeOverlay, store: store)
+        context.coordinator.update(store: store)
     }
 
     final class Coordinator: NSObject {
@@ -26,8 +26,15 @@ struct SidePanelWindowPresenter: NSViewRepresentable {
         private var currentOverlay: VelocityOverlay?
 
         @MainActor
-        func update(overlay: VelocityOverlay?, store: AppStore) {
+        func update(store: AppStore) {
             guard let parentWindow = hostView?.window else { return }
+            let overlay = store.overlay(for: parentWindow.windowNumber)
+
+            guard parentWindow.frame.width >= CompactSidePanelOverlay.compactDrawerThreshold else {
+                closePanel(parentWindow: parentWindow)
+                currentOverlay = nil
+                return
+            }
 
             guard let overlay else {
                 closePanel(parentWindow: parentWindow)
@@ -36,6 +43,7 @@ struct SidePanelWindowPresenter: NSViewRepresentable {
             }
 
             let panel = ensurePanel(parentWindow: parentWindow)
+            let previousOverlay = currentOverlay
             currentOverlay = overlay
             hostingController?.rootView = AnyView(
                 VelocitySidePanel(
@@ -44,10 +52,10 @@ struct SidePanelWindowPresenter: NSViewRepresentable {
                     selectedOverlay: overlay,
                     addAction: addAction(for: overlay, store: store),
                     switchOverlay: { nextOverlay in
-                        store.activeOverlay = nextOverlay
+                        store.showOverlay(nextOverlay, in: parentWindow)
                     },
                     close: {
-                        store.activeOverlay = nil
+                        store.closeOverlay(in: parentWindow)
                         store.terminalFocusRequestID = UUID()
                     }
                 ) {
@@ -67,7 +75,11 @@ struct SidePanelWindowPresenter: NSViewRepresentable {
             } else {
                 panel.level = parentWindow.level
                 panel.order(.below, relativeTo: parentWindow.windowNumber)
-                animate(panel: panel, to: targetFrame(beside: parentWindow, overlay: overlay), alpha: 1)
+                if previousOverlay == overlay {
+                    positionWithoutAnimation(panel: panel, to: targetFrame(beside: parentWindow, overlay: overlay), alpha: 1)
+                } else {
+                    animate(panel: panel, to: targetFrame(beside: parentWindow, overlay: overlay), alpha: 1)
+                }
                 panel.makeKey()
             }
         }
@@ -88,6 +100,7 @@ struct SidePanelWindowPresenter: NSViewRepresentable {
             )
             panel.isOpaque = false
             panel.backgroundColor = .clear
+            panel.sharingType = .readOnly
             panel.hasShadow = false
             panel.hidesOnDeactivate = false
             panel.alphaValue = 0
@@ -198,6 +211,15 @@ struct SidePanelWindowPresenter: NSViewRepresentable {
                 panel.animator().setFrame(frame, display: true)
             } completionHandler: {
                 completion?()
+            }
+        }
+
+        private func positionWithoutAnimation(panel: NSPanel, to frame: NSRect, alpha: CGFloat) {
+            NSAnimationContext.runAnimationGroup { context in
+                context.duration = 0
+                context.allowsImplicitAnimation = false
+                panel.alphaValue = alpha
+                panel.setFrame(frame, display: true)
             }
         }
 

@@ -25,8 +25,9 @@ Its distinguishing features are:
 Velocity uses a locally vendored SwiftTerm package for terminal emulation. The local copy includes a small public caret-frame patch so Velocity can anchor inline UI to the actual terminal cursor while still relying on a proper terminal emulator.
 
 ## Screenshots
-<img width="1018" height="727" alt="1" src="https://github.com/user-attachments/assets/522dffd7-8b09-482a-bc59-f0c7c8b9f28f" />
-<img width="1436" height="730" alt="2" src="https://github.com/user-attachments/assets/9a61cd15-4429-457c-a8ff-24487c3ef8bb" />
+<img width="1006" height="700" alt="Velocity 2026-06-05 17 39 11" src="https://github.com/user-attachments/assets/75ca078f-0f99-42cb-ad7b-a45beaa7be01" />
+<img width="1413" height="715" alt="Velocity 2026-06-05 17 39 30" src="https://github.com/user-attachments/assets/b21d3731-b04d-4b1e-9385-fe5c037fe375" />
+
 
 
 ## Building

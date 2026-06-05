@@ -23,14 +23,53 @@ struct ContentView: View {
                 if store.isOnboardingPresented {
                     TutorialOverlay()
                 }
+
+                if proxy.size.width < CompactSidePanelOverlay.compactDrawerThreshold,
+                   let overlay = store.activeOverlay {
+                    CompactSidePanelOverlay(overlay: overlay)
+                }
+
+                if let confirmationMessage = store.confirmationMessage {
+                    ConfirmationToast(message: confirmationMessage)
+                        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
+                        .padding(.top, store.sessions.count > 1 ? 42 : 18)
+                        .transition(.opacity.combined(with: .move(edge: .top)))
+                        .zIndex(30)
+                }
             }
         }
         .background(WindowConfigurator(theme: store.selectedTheme))
         .background(SidePanelWindowPresenter())
+        .background(
+            EscapeOverlayCloser(
+                isEnabled: store.activeOverlay != nil && !store.isOnboardingPresented,
+                close: {
+                    store.activeOverlay = nil
+                    store.terminalFocusRequestID = UUID()
+                }
+            )
+        )
         .tint(Color.velocityHex(store.selectedTheme.cursorHex))
+        .sheet(item: $store.pendingVariablePrompt) { prompt in
+            CommandVariablePromptView(prompt: prompt)
+                .environmentObject(store)
+        }
+        .sheet(item: $store.pendingZshRCConflict) { conflict in
+            ZshRCConflictView(conflict: conflict)
+                .environmentObject(store)
+        }
         .animation(.snappy(duration: 0.16), value: store.activeOverlay)
         .animation(.snappy(duration: 0.16), value: store.isInlineCommandActive)
+        .animation(.snappy(duration: 0.18), value: store.confirmationMessage)
         .animation(.easeInOut(duration: 0.22), value: store.selectedTheme)
+        .animation(.easeInOut(duration: 0.22), value: store.isOnboardingPresented)
+        .onExitCommand {
+            if store.activeOverlay != nil {
+                store.activeOverlay = nil
+            } else if store.isInlineCommandActive {
+                store.closeInlineCommand()
+            }
+        }
         .onAppear {
             if store.sessions.isEmpty {
                 store.createLocalSession()
@@ -40,15 +79,34 @@ struct ContentView: View {
 
 }
 
+private struct ConfirmationToast: View {
+    @EnvironmentObject private var store: AppStore
+    let message: String
+
+    var body: some View {
+        Label(message, systemImage: "checkmark.circle.fill")
+            .font(.system(size: 13, weight: .semibold))
+            .foregroundStyle(.primary)
+            .padding(.horizontal, 14)
+            .frame(height: 36)
+            .background(.thinMaterial)
+            .background(Color.velocityHex(store.selectedTheme.backgroundHex).opacity(0.72))
+            .clipShape(RoundedRectangle(cornerRadius: 8))
+            .overlay {
+                RoundedRectangle(cornerRadius: 8)
+                    .strokeBorder(Color.white.opacity(0.18), lineWidth: 1)
+            }
+            .shadow(color: .black.opacity(0.22), radius: 18, y: 8)
+    }
+}
+
 private struct MainWindowBackdrop: View {
     let theme: VelocityTerminalTheme
 
     var body: some View {
         ZStack {
             if theme.backgroundBlurEnabled {
-                Rectangle()
-                    .fill(.ultraThinMaterial)
-                    .opacity(theme.backgroundBlurIntensity)
+                WindowBackgroundBlur(radius: theme.backgroundBlurIntensity * 32)
             }
 
             Color.velocityHex(theme.backgroundHex)
@@ -61,6 +119,122 @@ private struct MainWindowBackdrop: View {
     }
 }
 
+private struct WindowBackgroundBlur: NSViewRepresentable {
+    let radius: CGFloat
+
+    func makeNSView(context: Context) -> BackdropView {
+        let view = BackdropView()
+        view.radius = radius
+        return view
+    }
+
+    func updateNSView(_ view: BackdropView, context: Context) {
+        view.radius = radius
+    }
+
+    final class BackdropView: NSView {
+        var radius: CGFloat = 0 {
+            didSet {
+                updateFilter()
+            }
+        }
+
+        private var backdropLayer: CALayer?
+
+        override init(frame frameRect: NSRect) {
+            super.init(frame: frameRect)
+            wantsLayer = true
+            layer = CALayer()
+            layer?.backgroundColor = NSColor.clear.cgColor
+            installBackdropLayer()
+        }
+
+        required init?(coder: NSCoder) {
+            nil
+        }
+
+        override func layout() {
+            super.layout()
+            backdropLayer?.frame = bounds
+        }
+
+        private func installBackdropLayer() {
+            guard backdropLayer == nil,
+                  let backdropClass = NSClassFromString("CABackdropLayer") as? CALayer.Type else { return }
+
+            let backdropLayer = backdropClass.init()
+            backdropLayer.frame = bounds
+            backdropLayer.backgroundColor = NSColor.clear.cgColor
+            backdropLayer.masksToBounds = true
+            backdropLayer.setValue(true, forKey: "allowsGroupBlending")
+            backdropLayer.setValue(true, forKey: "windowServerAware")
+            layer?.addSublayer(backdropLayer)
+            self.backdropLayer = backdropLayer
+            updateFilter()
+        }
+
+        private func updateFilter() {
+            guard let backdropLayer else { return }
+            guard radius > 0,
+                  let filterClass = NSClassFromString("CAFilter") as AnyObject?,
+                  let filter = filterClass.perform(NSSelectorFromString("filterWithName:"), with: "gaussianBlur")?.takeUnretainedValue() as? NSObject else {
+                backdropLayer.filters = nil
+                return
+            }
+
+            filter.setValue(radius, forKey: "inputRadius")
+            filter.setValue(true, forKey: "inputNormalizeEdges")
+            backdropLayer.filters = [filter]
+        }
+    }
+}
+
+private struct EscapeOverlayCloser: NSViewRepresentable {
+    var isEnabled: Bool
+    var close: () -> Void
+
+    func makeCoordinator() -> Coordinator {
+        Coordinator(isEnabled: isEnabled, close: close)
+    }
+
+    func makeNSView(context: Context) -> NSView {
+        let view = NSView()
+        context.coordinator.attach()
+        return view
+    }
+
+    func updateNSView(_ view: NSView, context: Context) {
+        context.coordinator.isEnabled = isEnabled
+        context.coordinator.close = close
+    }
+
+    final class Coordinator {
+        var isEnabled: Bool
+        var close: () -> Void
+        private var monitor: Any?
+
+        init(isEnabled: Bool, close: @escaping () -> Void) {
+            self.isEnabled = isEnabled
+            self.close = close
+        }
+
+        deinit {
+            if let monitor {
+                NSEvent.removeMonitor(monitor)
+            }
+        }
+
+        func attach() {
+            guard monitor == nil else { return }
+            monitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { [weak self] event in
+                guard let self, self.isEnabled, event.keyCode == 53 else { return event }
+                self.close()
+                return nil
+            }
+        }
+    }
+}
+
 struct SessionTabBar: View {
     @EnvironmentObject private var store: AppStore
 
@@ -68,35 +242,35 @@ struct SessionTabBar: View {
         ScrollView(.horizontal, showsIndicators: false) {
             HStack(spacing: 4) {
                 ForEach(store.sessions) { session in
-                    Button {
+                    HStack(spacing: 6) {
+                        Circle()
+                            .fill(session.id == store.selectedSessionID ? Color.velocityHex(store.selectedTheme.cursorHex) : Color.secondary.opacity(0.45))
+                            .frame(width: 6, height: 6)
+
+                        Text(session.command == "/bin/zsh" ? "Local" : session.name)
+                            .font(.caption)
+                            .lineLimit(1)
+
+                        Button {
+                            store.closeSession(session)
+                        } label: {
+                            Image(systemName: "xmark")
+                                .font(.system(size: 9, weight: .semibold))
+                                .frame(width: 14, height: 14)
+                        }
+                        .buttonStyle(.plain)
+                        .foregroundStyle(.secondary)
+                        .help("Close Tab")
+                    }
+                    .padding(.horizontal, 10)
+                    .frame(height: 24)
+                    .background(session.id == store.selectedSessionID ? Color.white.opacity(0.11) : Color.clear)
+                    .clipShape(RoundedRectangle(cornerRadius: 6))
+                    .contentShape(Rectangle())
+                    .onTapGesture {
                         store.selectedSessionID = session.id
                         store.terminalFocusRequestID = UUID()
-                    } label: {
-                        HStack(spacing: 6) {
-                            Circle()
-                                .fill(session.id == store.selectedSessionID ? Color.velocityHex(store.selectedTheme.cursorHex) : Color.secondary.opacity(0.45))
-                                .frame(width: 6, height: 6)
-
-                            Text(session.command == "/bin/zsh" ? "Local" : session.name)
-                                .font(.caption)
-                                .lineLimit(1)
-
-                            if store.sessions.count > 1 {
-                                Image(systemName: "xmark")
-                                    .font(.system(size: 9, weight: .semibold))
-                                    .foregroundStyle(.secondary)
-                                    .padding(.leading, 2)
-                                    .onTapGesture {
-                                        store.closeSession(session)
-                                    }
-                            }
-                        }
-                        .padding(.horizontal, 10)
-                        .frame(height: 24)
-                        .background(session.id == store.selectedSessionID ? Color.white.opacity(0.11) : Color.clear)
-                        .clipShape(RoundedRectangle(cornerRadius: 6))
                     }
-                    .buttonStyle(.plain)
                 }
 
                 Button {
@@ -148,6 +322,7 @@ struct VelocitySidePanel<Content: View>: View {
     let systemImage: String
     let selectedOverlay: VelocityOverlay
     let addAction: (() -> Void)?
+    var roundsAllCorners = false
     let switchOverlay: (VelocityOverlay) -> Void
     let close: () -> Void
     @ViewBuilder let content: Content
@@ -155,7 +330,7 @@ struct VelocitySidePanel<Content: View>: View {
     private let switchableOverlays: [VelocityOverlay] = [.hosts, .commands, .history, .themes, .settings]
 
     var body: some View {
-        VStack(spacing: 0) {
+        let panel = VStack(spacing: 0) {
             HStack(spacing: 10) {
                 Label(title, systemImage: systemImage)
                     .font(.headline)
@@ -214,7 +389,7 @@ struct VelocitySidePanel<Content: View>: View {
                 .padding(.leading, 12)
         }
         .background(.ultraThinMaterial)
-        .background(Color.velocityHex(store.selectedTheme.backgroundHex).opacity(0.28))
+        .background(Color.velocityHex(store.selectedTheme.backgroundHex).opacity(max(store.selectedTheme.backgroundOpacity, 0.82)))
         .background(
             LinearGradient(
                 colors: [
@@ -226,19 +401,34 @@ struct VelocitySidePanel<Content: View>: View {
                 endPoint: .bottomTrailing
             )
         )
-        .clipShape(DrawerPanelShape(radius: 18))
-        .overlay {
-            DrawerPanelShape(radius: 18)
-                .strokeBorder(
-                    LinearGradient(
-                        colors: [Color.white.opacity(0.26), Color.white.opacity(0.08)],
-                        startPoint: .topLeading,
-                        endPoint: .bottomTrailing
-                    ),
-                    lineWidth: 1
-                )
-        }
         .shadow(color: .black.opacity(0.30), radius: 34, x: -16, y: 0)
+        .onExitCommand {
+            close()
+        }
+
+        if roundsAllCorners {
+            panel
+                .clipShape(RoundedRectangle(cornerRadius: 18))
+                .overlay {
+                    RoundedRectangle(cornerRadius: 18)
+                        .strokeBorder(panelBorderGradient, lineWidth: 1)
+                }
+        } else {
+            panel
+                .clipShape(DrawerPanelShape(radius: 18))
+                .overlay {
+                    DrawerPanelShape(radius: 18)
+                        .strokeBorder(panelBorderGradient, lineWidth: 1)
+                }
+        }
+    }
+
+    private var panelBorderGradient: LinearGradient {
+        LinearGradient(
+            colors: [Color.white.opacity(0.26), Color.white.opacity(0.08)],
+            startPoint: .topLeading,
+            endPoint: .bottomTrailing
+        )
     }
 }
 
@@ -335,7 +525,7 @@ struct VelocityLauncher: View {
         ]
 
         items.append(contentsOf: store.hosts.map { host in
-            VelocityCommandAction(title: host.name, subtitle: host.sshCommand, token: "@\(host.name)", systemImage: "network") {
+            VelocityCommandAction(title: host.name, subtitle: host.displaySubtitle, token: "@\(host.name)", systemImage: "network") {
                 store.connect(to: host)
             }
         })
@@ -431,6 +621,7 @@ struct InlineCommandView: View {
     let suggestionsBelow: Bool
     let anchoredHeight: CGFloat
     let promptHeight: CGFloat
+    let overlayWidth: CGFloat
     @State private var input = ""
     @State private var selectedIndex = 0
     @FocusState private var isFocused: Bool
@@ -441,6 +632,11 @@ struct InlineCommandView: View {
 
     private var suggestions: [InlineCommandSuggestion] {
         InlineCommandSuggestion.suggestions(for: commandText, hosts: store.hosts, commands: store.commandLibrary)
+    }
+
+    private var isHostAddInput: Bool {
+        let normalized = input.lowercased()
+        return normalized.hasPrefix("host add")
     }
 
     private var suggestionBackground: Color {
@@ -459,7 +655,7 @@ struct InlineCommandView: View {
             }
         }
         .frame(
-            width: 420,
+            width: overlayWidth,
             height: anchoredHeight,
             alignment: suggestionsBelow ? .topLeading : .bottomLeading
         )
@@ -483,6 +679,11 @@ struct InlineCommandView: View {
             return .handled
         }
         .onKeyPress(.tab) {
+            if isHostAddInput {
+                advanceHostAddInputIfNeeded()
+                return .handled
+            }
+
             guard suggestions.indices.contains(selectedIndex) else { return .ignored }
             accept(suggestions[selectedIndex])
             return .handled
@@ -497,21 +698,35 @@ struct InlineCommandView: View {
     }
 
     private var promptView: some View {
-        HStack(spacing: 8) {
+        HStack(alignment: .top, spacing: 8) {
             Text("/")
                 .font(.system(size: 13, weight: .semibold, design: .monospaced))
                 .foregroundStyle(Color.velocityHex(store.selectedTheme.cursorHex))
 
-            TextField("hosts server1", text: $input)
-                .textFieldStyle(.plain)
-                .font(.system(size: 13, design: .monospaced))
-                .focused($isFocused)
-                .onSubmit {
-                    runInput()
+            ZStack(alignment: .leading) {
+                if isHostAddInput {
+                    Text(maskedHostAddInput(input))
+                        .font(.system(size: 13, design: .monospaced))
+                        .foregroundStyle(.primary)
+                        .lineLimit(2)
+                        .frame(maxWidth: .infinity, alignment: .topLeading)
                 }
+
+                TextField("type a Velocity command", text: $input, axis: .vertical)
+                    .textFieldStyle(.plain)
+                    .font(.system(size: 13, design: .monospaced))
+                    .foregroundStyle(isHostAddInput ? .clear : .primary)
+                    .tint(Color.velocityHex(store.selectedTheme.cursorHex))
+                    .lineLimit(1...2)
+                    .focused($isFocused)
+                    .onSubmit {
+                        runInput()
+                    }
+            }
+            .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
         }
         .padding(.horizontal, 0)
-        .frame(width: 420, height: promptHeight)
+        .frame(width: overlayWidth, height: promptHeight)
     }
 
     private var suggestionsView: some View {
@@ -536,9 +751,21 @@ struct InlineCommandView: View {
 
                         Spacer()
 
-                        Text(suggestion.completion)
-                            .font(.caption.monospaced())
+                        if isHostAddInput {
+                            HStack(spacing: 4) {
+                                Text("⇥")
+                                    .font(.caption.monospaced().weight(.semibold))
+                                Text("Tab next field")
+                                    .font(.caption)
+                            }
                             .foregroundStyle(.secondary)
+                        } else {
+                            Text(suggestion.completion)
+                                .font(.caption.monospaced())
+                                .foregroundStyle(.secondary)
+                                .lineLimit(1)
+                                .truncationMode(.middle)
+                        }
                     }
                     .padding(.horizontal, 10)
                     .frame(height: 44)
@@ -550,7 +777,7 @@ struct InlineCommandView: View {
             }
         }
         .padding(6)
-        .frame(width: 420)
+        .frame(width: overlayWidth)
         .background(suggestionBackground)
         .clipShape(RoundedRectangle(cornerRadius: 8))
     }
@@ -560,7 +787,7 @@ struct InlineCommandView: View {
             runDeferred {
                 suggestion.run(store)
             }
-        } else {
+        } else if suggestion.fillsInput {
             input = suggestion.inputText
         }
     }
@@ -576,6 +803,14 @@ struct InlineCommandView: View {
 
         let parts = commandText.split(separator: " ", maxSplits: 1).map(String.init)
         guard let command = parts.first else { return }
+
+        if command == "/host",
+           parts.count == 2 {
+            let arguments = parts[1].split(separator: " ").map(String.init)
+            if arguments.first?.lowercased() == "add", parseHostAddArguments(arguments) == nil {
+                return
+            }
+        }
 
         runDeferred {
             switch command {
@@ -615,16 +850,24 @@ struct InlineCommandView: View {
                 }
             case "/tab":
                 store.createLocalSession()
-            case "/hosts":
+            case "/host":
                 if parts.count == 2 {
-                    switch parts[1].lowercased() {
+                    let arguments = parts[1].split(separator: " ").map(String.init)
+                    switch arguments.first?.lowercased() {
                     case "add":
-                        store.addHost()
-                        store.activeOverlay = .hosts
+                        if let draft = parseHostAddArguments(arguments) {
+                            store.addHost(
+                                name: draft.name,
+                                hostname: draft.hostname,
+                                username: draft.username,
+                                password: draft.password
+                            )
+                        }
                     case "edit":
                         store.activeOverlay = .hosts
                     default:
-                        if let host = store.hosts.first(where: { $0.name.localizedCaseInsensitiveContains(parts[1]) || $0.hostname.localizedCaseInsensitiveContains(parts[1]) }) {
+                        if let query = arguments.first,
+                           let host = store.hosts.first(where: { $0.name.localizedCaseInsensitiveContains(query) || $0.hostname.localizedCaseInsensitiveContains(query) }) {
                             store.connect(to: host)
                         } else {
                             store.activeOverlay = .hosts
@@ -639,12 +882,60 @@ struct InlineCommandView: View {
         }
     }
 
+    private func parseHostAddArguments(_ arguments: [String]) -> HostAddDraft? {
+        guard arguments.count >= 5 else { return nil }
+        let name = arguments[1]
+        let hostname = arguments[2]
+        let username = arguments[3]
+        let password = arguments.dropFirst(4).joined(separator: " ")
+        guard !name.isEmpty, !hostname.isEmpty, !username.isEmpty, !password.isEmpty else { return nil }
+        return HostAddDraft(name: name, hostname: hostname, username: username, password: password)
+    }
+
+    private func maskedHostAddInput(_ rawInput: String) -> String {
+        let tokens = rawInput.split(separator: " ", omittingEmptySubsequences: false).map(String.init)
+        guard tokens.count > 5 else {
+            return rawInput
+        }
+
+        var visibleTokens = Array(tokens.prefix(5))
+        let password = tokens.dropFirst(5).joined(separator: " ")
+        if !password.isEmpty {
+            visibleTokens.append(String(repeating: "•", count: password.count))
+        }
+
+        return visibleTokens.joined(separator: " ")
+    }
+
+    private func advanceHostAddInputIfNeeded() {
+        guard currentHostAddArgumentCount < 4 else { return }
+        let trimmed = input.trimmingCharacters(in: .whitespaces)
+        if trimmed.isEmpty {
+            input = "host add "
+        } else if !input.hasSuffix(" ") {
+            input += " "
+        }
+    }
+
+    private var currentHostAddArgumentCount: Int {
+        let tokens = input.split(separator: " ", omittingEmptySubsequences: false).map(String.init)
+        guard tokens.count > 2 else { return 0 }
+        return Array(tokens.dropFirst(2)).filter { !$0.isEmpty }.count
+    }
+
     private func runDeferred(_ action: @escaping @MainActor () -> Void) {
         Task { @MainActor in
             action()
             store.closeInlineCommand()
         }
     }
+}
+
+private struct HostAddDraft {
+    let name: String
+    let hostname: String
+    let username: String
+    let password: String
 }
 
 struct InlineCommandSuggestion: Identifiable {
@@ -654,14 +945,33 @@ struct InlineCommandSuggestion: Identifiable {
     let completion: String
     let systemImage: String
     let shouldRunImmediately: Bool
+    let fillsInput: Bool
     let run: @MainActor (AppStore) -> Void
+
+    init(
+        title: String,
+        detail: String,
+        completion: String,
+        systemImage: String,
+        shouldRunImmediately: Bool,
+        fillsInput: Bool = true,
+        run: @escaping @MainActor (AppStore) -> Void
+    ) {
+        self.title = title
+        self.detail = detail
+        self.completion = completion
+        self.systemImage = systemImage
+        self.shouldRunImmediately = shouldRunImmediately
+        self.fillsInput = fillsInput
+        self.run = run
+    }
 
     var inputText: String {
         completion.hasPrefix("/") ? String(completion.dropFirst()) : completion
     }
 
     func shouldRunFor(input: String) -> Bool {
-        input == completion || shouldRunImmediately
+        input == completion
     }
 
     @MainActor
@@ -669,14 +979,17 @@ struct InlineCommandSuggestion: Identifiable {
         let normalized = input.lowercased()
         let parts = input.split(separator: " ", maxSplits: 1).map(String.init)
 
-        if normalized.hasPrefix("/hosts ") {
+        if normalized.hasPrefix("/host ") {
+            if normalized.hasPrefix("/host add") {
+                return hostAddFieldSuggestions(for: input)
+            }
+
             let hostQuery = parts.count > 1 ? parts[1].lowercased() : ""
             let hostActions = [
-                InlineCommandSuggestion(title: "Add Host", detail: "Create a saved host", completion: "/hosts add", systemImage: "plus", shouldRunImmediately: true) { store in
-                    store.addHost()
-                    store.activeOverlay = .hosts
+                InlineCommandSuggestion(title: "Add Host", detail: "/host add servername address username password", completion: "/host add ", systemImage: "plus", shouldRunImmediately: false) { store in
+                    store.activeOverlay = nil
                 },
-                InlineCommandSuggestion(title: "Edit Hosts", detail: "Open saved host editor", completion: "/hosts edit", systemImage: "square.and.pencil", shouldRunImmediately: true) { store in
+                InlineCommandSuggestion(title: "Edit Hosts", detail: "Open saved host editor", completion: "/host edit", systemImage: "square.and.pencil", shouldRunImmediately: true) { store in
                     store.activeOverlay = .hosts
                 }
             ]
@@ -690,8 +1003,8 @@ struct InlineCommandSuggestion: Identifiable {
                 .map { host in
                     InlineCommandSuggestion(
                         title: host.name,
-                        detail: host.sshCommand,
-                        completion: "/hosts \(host.name)",
+                        detail: host.displaySubtitle,
+                        completion: "/host \(host.name)",
                         systemImage: "network",
                         shouldRunImmediately: true
                     ) { store in
@@ -735,8 +1048,11 @@ struct InlineCommandSuggestion: Identifiable {
         }
 
         let base = [
-            InlineCommandSuggestion(title: "/hosts", detail: "Connect to a saved host", completion: "/hosts ", systemImage: "server.rack", shouldRunImmediately: false) { store in
+            InlineCommandSuggestion(title: "/host", detail: "Connect, add, or edit hosts", completion: "/host ", systemImage: "server.rack", shouldRunImmediately: false) { store in
                 store.activeOverlay = .hosts
+            },
+            InlineCommandSuggestion(title: "/host add", detail: "Add host with name, address, username, and password", completion: "/host add ", systemImage: "plus", shouldRunImmediately: false) { store in
+                store.activeOverlay = nil
             },
             InlineCommandSuggestion(title: "/settings", detail: "Open settings", completion: "/settings", systemImage: "gearshape", shouldRunImmediately: true) { store in
                 store.activeOverlay = .settings
@@ -757,6 +1073,171 @@ struct InlineCommandSuggestion: Identifiable {
 
         guard normalized != "/" else { return base }
         return base.filter { $0.title.lowercased().contains(normalized) || $0.completion.lowercased().contains(normalized) }
+    }
+
+    private static func hostAddFieldSuggestions(for input: String) -> [InlineCommandSuggestion] {
+        let tokens = input.split(separator: " ", omittingEmptySubsequences: false).map(String.init)
+        let fields = [
+            (title: "servername", detail: "Saved name to show in Velocity", token: "servername", systemImage: "tag"),
+            (title: "address", detail: "DNS name or IP address", token: "address", systemImage: "network"),
+            (title: "username", detail: "SSH username", token: "username", systemImage: "person"),
+            (title: "password", detail: "Hidden while you type", token: String(repeating: "•", count: 8), systemImage: "lock")
+        ]
+
+        let fieldIndex = currentHostAddFieldIndex(input: input, tokens: tokens)
+        guard fields.indices.contains(fieldIndex) else { return [] }
+
+        let field = fields[fieldIndex]
+        let displayPrefix = Array(tokens.prefix(min(tokens.count, 2 + fieldIndex)))
+            .filter { !$0.isEmpty }
+            .joined(separator: " ")
+        let completion = displayPrefix.isEmpty ? field.token : "\(displayPrefix) \(field.token)"
+
+        return [
+            InlineCommandSuggestion(
+                title: field.title,
+                detail: field.detail,
+                completion: completion,
+                systemImage: field.systemImage,
+                shouldRunImmediately: false,
+                fillsInput: false
+            ) { _ in }
+        ]
+    }
+
+    private static func currentHostAddFieldIndex(input: String, tokens: [String]) -> Int {
+        let arguments = Array(tokens.dropFirst(2))
+        guard !arguments.isEmpty else { return 0 }
+
+        for index in 0..<4 {
+            guard arguments.indices.contains(index) else { return index }
+
+            if arguments[index].isEmpty {
+                return index
+            }
+
+            if index == arguments.count - 1, !input.hasSuffix(" ") {
+                return index
+            }
+        }
+
+        return 4
+    }
+}
+
+struct CompactSidePanelOverlay: View {
+    @EnvironmentObject private var store: AppStore
+
+    static let compactDrawerThreshold: CGFloat = 860
+
+    let overlay: VelocityOverlay
+
+    var body: some View {
+        ZStack {
+            Color.black.opacity(0.42)
+                .ignoresSafeArea()
+                .onTapGesture {
+                    store.activeOverlay = nil
+                    store.terminalFocusRequestID = UUID()
+                }
+
+            VelocitySidePanel(
+                title: title(for: overlay),
+                systemImage: systemImage(for: overlay),
+                selectedOverlay: overlay,
+                addAction: addAction(for: overlay),
+                roundsAllCorners: true,
+                switchOverlay: { nextOverlay in
+                    store.activeOverlay = nextOverlay
+                },
+                close: {
+                    store.activeOverlay = nil
+                    store.terminalFocusRequestID = UUID()
+                }
+            ) {
+                content(for: overlay)
+            }
+            .frame(width: min(width(for: overlay), 520), height: minPanelHeight(for: overlay), alignment: .top)
+            .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .center)
+            .padding(20)
+        }
+        .transition(.opacity.combined(with: .scale(scale: 0.985)))
+        .zIndex(18)
+        .onExitCommand {
+            store.activeOverlay = nil
+            store.terminalFocusRequestID = UUID()
+        }
+    }
+
+    @ViewBuilder
+    private func content(for overlay: VelocityOverlay) -> some View {
+        switch overlay {
+        case .launcher:
+            VelocityLauncher { nextOverlay in
+                store.activeOverlay = nextOverlay
+            }
+        case .hosts:
+            HostsPanel()
+        case .commands:
+            CommandLibraryPanel()
+        case .history:
+            HistoryPanel()
+        case .themes:
+            ThemeSettingsView()
+        case .settings:
+            ScrollView {
+                SettingsView()
+            }
+        }
+    }
+
+    private func addAction(for overlay: VelocityOverlay) -> (() -> Void)? {
+        switch overlay {
+        case .hosts:
+            return { store.addHost() }
+        case .commands:
+            return { store.addSnippet() }
+        case .launcher, .history, .themes, .settings:
+            return nil
+        }
+    }
+
+    private func title(for overlay: VelocityOverlay) -> String {
+        switch overlay {
+        case .launcher: "Velocity"
+        case .hosts: "Hosts"
+        case .commands: "Commands"
+        case .history: "History"
+        case .themes: "Themes"
+        case .settings: "Settings"
+        }
+    }
+
+    private func systemImage(for overlay: VelocityOverlay) -> String {
+        switch overlay {
+        case .launcher: "command"
+        case .hosts: "server.rack"
+        case .commands: "text.badge.plus"
+        case .history: "clock.arrow.circlepath"
+        case .themes: "paintpalette"
+        case .settings: "gearshape"
+        }
+    }
+
+    private func width(for overlay: VelocityOverlay) -> CGFloat {
+        switch overlay {
+        case .commands, .history, .themes: 420
+        default: 390
+        }
+    }
+
+    private func minPanelHeight(for overlay: VelocityOverlay) -> CGFloat? {
+        switch overlay {
+        case .launcher:
+            return nil
+        default:
+            return 360
+        }
     }
 }
 
@@ -819,6 +1300,7 @@ struct TerminalAreaView: View {
 struct TutorialOverlay: View {
     @EnvironmentObject private var store: AppStore
     @State private var stepIndex = 0
+    @State private var stepDirection = 1
 
     private let steps = TutorialStep.defaults
 
@@ -832,32 +1314,49 @@ struct TutorialOverlay: View {
                 .ignoresSafeArea()
 
             VStack(alignment: .leading, spacing: 18) {
-                HStack {
-                    Label("Welcome to Velocity", systemImage: "bolt.fill")
-                        .font(.title3.weight(.semibold))
+                ZStack {
+                    HStack(spacing: 10) {
+                        TutorialHeaderMark()
 
-                    Spacer()
-
-                    Button {
-                        store.completeOnboarding()
-                    } label: {
-                        Image(systemName: "xmark")
-                            .frame(width: 28, height: 28)
+                        Text("Welcome to Velocity")
+                            .font(.title3.weight(.semibold))
                     }
-                    .buttonStyle(.plain)
+                    .frame(maxWidth: .infinity)
+
+                    HStack {
+                        Spacer()
+
+                        Button {
+                            closeTutorial()
+                        } label: {
+                            Image(systemName: "xmark")
+                                .frame(width: 28, height: 28)
+                        }
+                        .buttonStyle(.plain)
+                    }
                 }
 
-                TutorialMediaSlot(step: step)
+                VStack(alignment: .leading, spacing: 18) {
+                    if step.hasMedia {
+                        TutorialMediaSlot(step: step)
+                    }
 
-                VStack(alignment: .leading, spacing: 8) {
-                    Text(step.title)
-                        .font(.headline)
+                    VStack(alignment: .leading, spacing: 8) {
+                        Text(step.title)
+                            .font(.headline)
 
-                    Text(step.body)
-                        .font(.callout)
-                        .foregroundStyle(.secondary)
-                        .fixedSize(horizontal: false, vertical: true)
+                        Text(step.body)
+                            .font(.callout)
+                            .foregroundStyle(.secondary)
+                            .fixedSize(horizontal: false, vertical: true)
+                    }
                 }
+                .id(stepIndex)
+                .transition(.asymmetric(
+                    insertion: .opacity.combined(with: .move(edge: stepDirection > 0 ? .trailing : .leading)),
+                    removal: .opacity.combined(with: .move(edge: stepDirection > 0 ? .leading : .trailing))
+                ))
+                .animation(.snappy(duration: 0.22), value: stepIndex)
 
                 HStack {
                     HStack(spacing: 6) {
@@ -870,23 +1369,26 @@ struct TutorialOverlay: View {
 
                     Spacer()
 
-                    Button("Skip") {
-                        store.completeOnboarding()
+                    if stepIndex > 0 {
+                        Button("Back") {
+                            move(to: stepIndex - 1)
+                        }
+                        .buttonStyle(.plain)
                     }
-                    .buttonStyle(.plain)
 
                     Button(stepIndex == steps.count - 1 ? "Finish" : "Next") {
                         if stepIndex == steps.count - 1 {
-                            store.completeOnboarding()
+                            closeTutorial()
                         } else {
-                            stepIndex += 1
+                            move(to: stepIndex + 1)
                         }
                     }
                     .keyboardShortcut(.defaultAction)
                 }
             }
             .padding(22)
-            .frame(width: 520)
+            .frame(maxWidth: 520)
+            .padding(.horizontal, 20)
             .background(.ultraThinMaterial)
             .background(Color.velocityHex(store.selectedTheme.backgroundHex).opacity(0.34))
             .clipShape(RoundedRectangle(cornerRadius: 16))
@@ -899,6 +1401,79 @@ struct TutorialOverlay: View {
         .transition(.opacity.combined(with: .scale(scale: 0.98)))
         .zIndex(20)
     }
+
+    private func move(to index: Int) {
+        stepDirection = index > stepIndex ? 1 : -1
+        withAnimation(.snappy(duration: 0.22)) {
+            stepIndex = index
+        }
+    }
+
+    private func closeTutorial() {
+        withAnimation(.easeInOut(duration: 0.22)) {
+            store.completeOnboarding()
+        }
+    }
+}
+
+private struct TutorialHeaderMark: View {
+    private static let image = Bundle.main
+        .url(forResource: "tutorial-mark", withExtension: "png")
+        .flatMap(NSImage.init(contentsOf:))
+        .flatMap(Self.croppedTransparentEdges)
+
+    var body: some View {
+        Group {
+            if let image = Self.image {
+                Image(nsImage: image)
+                    .resizable()
+                    .scaledToFit()
+            } else {
+                Image(systemName: "bolt.fill")
+                    .font(.title3.weight(.semibold))
+            }
+        }
+        .frame(width: 96, height: 96)
+    }
+
+    private static func croppedTransparentEdges(_ image: NSImage) -> NSImage {
+        guard let cgImage = image.cgImage(forProposedRect: nil, context: nil, hints: nil),
+              let data = cgImage.dataProvider?.data,
+              let bytes = CFDataGetBytePtr(data),
+              cgImage.bitsPerPixel == 32 else {
+            return image
+        }
+
+        let width = cgImage.width
+        let height = cgImage.height
+        let bytesPerRow = cgImage.bytesPerRow
+        var minX = width
+        var minY = height
+        var maxX = 0
+        var maxY = 0
+
+        for y in 0..<height {
+            for x in 0..<width {
+                let alpha = bytes[y * bytesPerRow + x * 4 + 3]
+                guard alpha > 6 else { continue }
+                minX = min(minX, x)
+                minY = min(minY, y)
+                maxX = max(maxX, x)
+                maxY = max(maxY, y)
+            }
+        }
+
+        guard minX <= maxX, minY <= maxY else { return image }
+        let padding = 12
+        let cropX = max(minX - padding, 0)
+        let cropY = max(minY - padding, 0)
+        let cropMaxX = min(maxX + padding, width - 1)
+        let cropMaxY = min(maxY + padding, height - 1)
+        let cropRect = CGRect(x: cropX, y: cropY, width: cropMaxX - cropX + 1, height: cropMaxY - cropY + 1)
+
+        guard let cropped = cgImage.cropping(to: cropRect) else { return image }
+        return NSImage(cgImage: cropped, size: NSSize(width: cropRect.width, height: cropRect.height))
+    }
 }
 
 private struct TutorialMediaSlot: View {
@@ -906,13 +1481,14 @@ private struct TutorialMediaSlot: View {
 
     var body: some View {
         ZStack {
-            if let videoName = step.videoName,
-               let url = Bundle.main.url(forResource: videoName, withExtension: "mov") {
-                VideoPlayer(player: AVPlayer(url: url))
-            } else if let assetName = step.imageName, NSImage(named: assetName) != nil {
-                Image(assetName)
+            if step.videoName != nil,
+               let url = step.bundleVideoURL {
+                LoopingTutorialVideo(url: url)
+            } else if let image = step.bundleImage {
+                Image(nsImage: image)
                     .resizable()
                     .scaledToFill()
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
             } else {
                 VStack(spacing: 10) {
                     Image(systemName: step.systemImage)
@@ -926,14 +1502,73 @@ private struct TutorialMediaSlot: View {
                 }
             }
         }
-        .frame(height: 190)
         .frame(maxWidth: .infinity)
+        .frame(height: step.mediaHeight)
         .background(Color.black.opacity(0.20))
         .clipShape(RoundedRectangle(cornerRadius: 10))
         .overlay {
             RoundedRectangle(cornerRadius: 10)
                 .strokeBorder(Color.white.opacity(0.10), lineWidth: 1)
         }
+    }
+}
+
+private struct LoopingTutorialVideo: NSViewRepresentable {
+    let url: URL
+
+    func makeNSView(context: Context) -> LoopingTutorialVideoView {
+        let view = LoopingTutorialVideoView()
+        view.configure(url: url)
+        return view
+    }
+
+    func updateNSView(_ view: LoopingTutorialVideoView, context: Context) {
+        view.configure(url: url)
+    }
+}
+
+private final class LoopingTutorialVideoView: NSView {
+    let playerLayer = AVPlayerLayer()
+    private var currentURL: URL?
+    private var player: AVQueuePlayer?
+    private var looper: AVPlayerLooper?
+
+    override init(frame frameRect: NSRect) {
+        super.init(frame: frameRect)
+        wantsLayer = true
+        layer = CALayer()
+        playerLayer.videoGravity = .resizeAspectFill
+        layer?.addSublayer(playerLayer)
+    }
+
+    required init?(coder: NSCoder) {
+        nil
+    }
+
+    func configure(url: URL) {
+        guard currentURL != url else {
+            player?.play()
+            return
+        }
+
+        currentURL = url
+        let item = AVPlayerItem(url: url)
+        let player = AVQueuePlayer()
+        player.actionAtItemEnd = .none
+        player.isMuted = true
+        playerLayer.player = player
+        self.player = player
+        looper = AVPlayerLooper(player: player, templateItem: item)
+
+        DispatchQueue.main.async {
+            player.seek(to: .zero)
+            player.play()
+        }
+    }
+
+    override func layout() {
+        super.layout()
+        playerLayer.frame = bounds
     }
 }
 
@@ -945,6 +1580,35 @@ private struct TutorialStep {
     var mediaSubtitle: String
     var imageName: String?
     var videoName: String?
+    var hasMedia = true
+    var mediaHeight: CGFloat = 268
+
+    var bundleVideoURL: URL? {
+        guard let videoName else { return nil }
+        let extensions = ["mov", "mp4", "m4v"]
+
+        for fileExtension in extensions {
+            if let url = Bundle.main.url(forResource: videoName, withExtension: fileExtension) {
+                return url
+            }
+        }
+
+        return nil
+    }
+
+    var bundleImage: NSImage? {
+        guard let imageName else { return nil }
+        let extensions = ["png", "jpg", "jpeg", "heic"]
+
+        for fileExtension in extensions {
+            if let url = Bundle.main.url(forResource: imageName, withExtension: fileExtension),
+               let image = NSImage(contentsOf: url) {
+                return image
+            }
+        }
+
+        return NSImage(named: imageName)
+    }
 
     static let defaults = [
         TutorialStep(
@@ -954,7 +1618,7 @@ private struct TutorialStep {
             mediaTitle: "A quiet terminal first",
             mediaSubtitle: "No dashboard, no clutter",
             imageName: nil,
-            videoName: nil
+            videoName: "tutorial-start"
         ),
         TutorialStep(
             title: "Use Command-/ for Velocity actions",
@@ -971,7 +1635,7 @@ private struct TutorialStep {
             systemImage: "icloud",
             mediaTitle: "Sync when you are ready",
             mediaSubtitle: "App data syncs automatically; .zshrc stays explicit",
-            imageName: nil,
+            imageName: "tutorial-sync",
             videoName: nil
         )
     ]
@@ -997,11 +1661,18 @@ struct SettingsView: View {
             Divider().opacity(0.35)
 
             SettingsRow(systemImage: "touchid", title: "Touch ID sudo") {
-                Toggle("", isOn: $store.preferences.preferTouchIDSudo)
-                    .labelsHidden()
+                if store.preferences.preferTouchIDSudo {
+                    Button("On") {
+                        store.preferences.preferTouchIDSudo = false
+                    }
+                } else {
+                    Button("Enable") {
+                        store.installTouchIDSudoPolicy()
+                    }
+                }
             }
 
-            Text("Uses macOS sudo Touch ID when your system PAM policy enables it.")
+            Text(store.touchIDSudoStatus)
                 .font(.caption)
                 .foregroundStyle(.secondary)
                 .frame(maxWidth: .infinity, alignment: .leading)
@@ -1040,12 +1711,19 @@ struct SettingsView: View {
                     .labelsHidden()
             }
 
+            Text(zshRCSyncDetail)
+                .font(.caption)
+                .foregroundStyle(.secondary)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .padding(.horizontal, 14)
+                .padding(.top, 4)
+
             HStack(spacing: 8) {
-                Button("Upload") {
+                Button("Use This Mac") {
                     store.pushZshRCToICloud()
                 }
 
-                Button("Download") {
+                Button("Use iCloud Copy") {
                     store.pullZshRCFromICloud()
                 }
             }
@@ -1072,6 +1750,72 @@ struct SettingsView: View {
             Spacer(minLength: 0)
         }
         .padding(14)
+    }
+
+    private var zshRCSyncDetail: String {
+        if let deviceName = store.preferences.zshRCAuthoritativeDeviceName {
+            return "Source Mac: \(deviceName). Other Macs will back up and replace their local .zshrc with this source."
+        }
+
+        return "Velocity will ask which Mac should be the source if synced .zshrc files differ."
+    }
+}
+
+private struct ZshRCConflictView: View {
+    @EnvironmentObject private var store: AppStore
+    let conflict: ZshRCConflict
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 16) {
+            Label(".zshrc differs across Macs", systemImage: "exclamationmark.triangle")
+                .font(.headline)
+
+            Text("Choose which .zshrc should be the source. The other Mac keeps a .zshrc.velocity-backup before Velocity overwrites it.")
+                .font(.caption)
+                .foregroundStyle(.secondary)
+
+            VStack(alignment: .leading, spacing: 8) {
+                sourceRow(
+                    title: "This Mac",
+                    subtitle: conflict.local.map { "\(lineCount($0.content)) lines" } ?? "No local .zshrc found",
+                    actionTitle: "Use This Mac"
+                ) {
+                    store.chooseLocalZshRCAsSource()
+                }
+
+                sourceRow(
+                    title: conflict.cloud.deviceName,
+                    subtitle: "\(lineCount(conflict.cloud.content)) lines",
+                    actionTitle: "Use iCloud Copy"
+                ) {
+                    store.chooseCloudZshRCAsSource()
+                }
+            }
+        }
+        .padding(20)
+        .frame(width: 440)
+    }
+
+    private func sourceRow(title: String, subtitle: String, actionTitle: String, action: @escaping () -> Void) -> some View {
+        HStack(spacing: 12) {
+            VStack(alignment: .leading, spacing: 2) {
+                Text(title)
+                Text(subtitle)
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+            }
+
+            Spacer()
+
+            Button(actionTitle, action: action)
+        }
+        .padding(10)
+        .background(Color.white.opacity(0.08))
+        .clipShape(RoundedRectangle(cornerRadius: 8))
+    }
+
+    private func lineCount(_ content: String) -> Int {
+        content.split(separator: "\n", omittingEmptySubsequences: false).count
     }
 }
 
@@ -1132,7 +1876,7 @@ struct ThemeSettingsView: View {
 
                         Spacer()
 
-                        FontComboBox(selection: themeStringBinding(\.fontName), fonts: TerminalFontChoice.available)
+                        FontPopUpButton(selection: themeStringBinding(\.fontName), fonts: TerminalFontChoice.available)
                             .frame(width: 214, height: 28)
                     }
 
@@ -1153,26 +1897,12 @@ struct ThemeSettingsView: View {
                         title: "Opacity",
                         systemImage: "circle.lefthalf.filled",
                         value: opacityPercentBinding,
-                        range: 5...100,
+                        range: 0...100,
                         step: 1,
                         display: "\(Int(opacityPercentBinding.wrappedValue))%"
                     )
 
-                    Toggle(isOn: themeBoolBinding(\.backgroundBlurEnabled)) {
-                        Label("Blur background", systemImage: "sparkle.magnifyingglass")
-                    }
-                    .toggleStyle(.switch)
-
-                    themeSliderRow(
-                        title: "Blur",
-                        systemImage: "camera.filters",
-                        value: blurPercentBinding,
-                        range: 0...100,
-                        step: 1,
-                        display: "\(Int(blurPercentBinding.wrappedValue))%"
-                    )
-                    .opacity(store.selectedTheme.backgroundBlurEnabled ? 1 : 0.45)
-                    .disabled(!store.selectedTheme.backgroundBlurEnabled)
+                    blurSliderRow
                 }
             }
             .padding(14)
@@ -1255,7 +1985,6 @@ struct ThemeSettingsView: View {
                     if store.selectedTheme.backgroundBlurEnabled {
                         Rectangle()
                             .fill(.ultraThinMaterial)
-                            .opacity(store.selectedTheme.backgroundBlurIntensity)
                     }
 
                     Color.velocityHex(store.selectedTheme.backgroundHex)
@@ -1313,6 +2042,28 @@ struct ThemeSettingsView: View {
         .font(.caption)
     }
 
+    private var blurSliderRow: some View {
+        HStack(spacing: 10) {
+            Toggle("", isOn: themeBoolBinding(\.backgroundBlurEnabled))
+                .toggleStyle(.checkbox)
+                .labelsHidden()
+                .frame(width: 18)
+
+            Label("Blur", systemImage: "sparkle.magnifyingglass")
+                .foregroundStyle(.secondary)
+                .frame(width: 92, alignment: .leading)
+
+            Slider(value: blurPercentBinding, in: 0...100, step: 1)
+                .disabled(!store.selectedTheme.backgroundBlurEnabled)
+
+            Text("\(Int(blurPercentBinding.wrappedValue))%")
+                .font(.caption.monospacedDigit())
+                .foregroundStyle(.secondary)
+                .frame(width: 40, alignment: .trailing)
+        }
+        .font(.caption)
+    }
+
     private func themeColorPicker(_ title: String, keyPath: WritableKeyPath<VelocityTerminalTheme, String>, systemImage: String) -> some View {
         ColorPicker(selection: themeColorBinding(keyPath), supportsOpacity: false) {
             HStack(spacing: 8) {
@@ -1339,20 +2090,28 @@ struct ThemeSettingsView: View {
         let displayName: String
         var id: String { postScriptName }
 
-        static var available: [TerminalFontChoice] {
+        static let available: [TerminalFontChoice] = {
             let fonts: [String] = NSFontManager.shared.availableFonts
             let choices: [TerminalFontChoice] = fonts.compactMap { (name: String) -> TerminalFontChoice? in
                 guard let font = NSFont(name: name, size: 13) else { return nil }
+                guard font.isFixedPitch else { return nil }
                 return TerminalFontChoice(postScriptName: name, displayName: font.displayName ?? name)
             }
 
-            return choices.sorted {
+            let defaults = [
+                TerminalFontChoice(postScriptName: "SFMono-Regular", displayName: "SF Mono"),
+                TerminalFontChoice(postScriptName: "Menlo-Regular", displayName: "Menlo")
+            ]
+            let unique = Dictionary(grouping: defaults + choices, by: \.postScriptName)
+                .compactMap { $0.value.first }
+
+            return unique.sorted {
                 $0.displayName.localizedCaseInsensitiveCompare($1.displayName) == .orderedAscending
             }
-        }
+        }()
     }
 
-    private struct FontComboBox: NSViewRepresentable {
+    private struct FontPopUpButton: NSViewRepresentable {
         @Binding var selection: String
         let fonts: [TerminalFontChoice]
 
@@ -1360,31 +2119,21 @@ struct ThemeSettingsView: View {
             Coordinator(selection: $selection, fonts: fonts)
         }
 
-        func makeNSView(context: Context) -> NSComboBox {
-            let comboBox = NSComboBox()
-            comboBox.usesDataSource = true
-            comboBox.completes = true
-            comboBox.isEditable = true
-            comboBox.numberOfVisibleItems = 14
-            comboBox.dataSource = context.coordinator
-            comboBox.delegate = context.coordinator
-            comboBox.font = NSFont.systemFont(ofSize: 12)
-            comboBox.bezelStyle = .roundedBezel
-            comboBox.stringValue = context.coordinator.displayName(for: selection)
-            return comboBox
+        func makeNSView(context: Context) -> NSPopUpButton {
+            let popUp = NSPopUpButton(frame: .zero, pullsDown: false)
+            popUp.target = context.coordinator
+            popUp.action = #selector(Coordinator.selectionDidChange(_:))
+            context.coordinator.configure(popUp)
+            return popUp
         }
 
-        func updateNSView(_ comboBox: NSComboBox, context: Context) {
+        func updateNSView(_ popUp: NSPopUpButton, context: Context) {
             context.coordinator.selection = $selection
             context.coordinator.fonts = fonts
-            let displayName = context.coordinator.displayName(for: selection)
-            if comboBox.stringValue != displayName, comboBox.currentEditor() == nil {
-                comboBox.stringValue = displayName
-            }
-            comboBox.reloadData()
+            context.coordinator.configure(popUp)
         }
 
-        final class Coordinator: NSObject, NSComboBoxDataSource, NSComboBoxDelegate, NSControlTextEditingDelegate {
+        final class Coordinator: NSObject {
             var selection: Binding<String>
             var fonts: [TerminalFontChoice]
 
@@ -1393,43 +2142,31 @@ struct ThemeSettingsView: View {
                 self.fonts = fonts
             }
 
-            func numberOfItems(in comboBox: NSComboBox) -> Int {
-                fonts.count
-            }
-
-            func comboBox(_ comboBox: NSComboBox, objectValueForItemAt index: Int) -> Any? {
-                guard fonts.indices.contains(index) else { return nil }
-                return fonts[index].displayName
-            }
-
-            func comboBoxSelectionDidChange(_ notification: Notification) {
-                guard let comboBox = notification.object as? NSComboBox else { return }
-                guard fonts.indices.contains(comboBox.indexOfSelectedItem) else { return }
-                selection.wrappedValue = fonts[comboBox.indexOfSelectedItem].postScriptName
-            }
-
-            func controlTextDidEndEditing(_ notification: Notification) {
-                guard let comboBox = notification.object as? NSComboBox else { return }
-                commit(comboBox.stringValue)
-                comboBox.stringValue = displayName(for: selection.wrappedValue)
-            }
-
-            func displayName(for postScriptName: String) -> String {
-                fonts.first { $0.postScriptName == postScriptName }?.displayName ?? postScriptName
-            }
-
-            private func commit(_ value: String) {
-                let trimmed = value.trimmingCharacters(in: .whitespacesAndNewlines)
-                guard !trimmed.isEmpty else { return }
-
-                if let font = fonts.first(where: {
-                    $0.displayName.localizedCaseInsensitiveCompare(trimmed) == .orderedSame
-                        || $0.postScriptName.localizedCaseInsensitiveCompare(trimmed) == .orderedSame
-                }) {
-                    selection.wrappedValue = font.postScriptName
-                } else if NSFont(name: trimmed, size: 13) != nil {
-                    selection.wrappedValue = trimmed
+            func configure(_ popUp: NSPopUpButton) {
+                popUp.removeAllItems()
+                for font in fonts {
+                    let item = NSMenuItem()
+                    item.title = font.displayName
+                    item.representedObject = font.postScriptName
+                    let itemFont = NSFont(name: font.postScriptName, size: 13) ?? .systemFont(ofSize: 13)
+                    item.attributedTitle = NSAttributedString(
+                        string: font.displayName,
+                        attributes: [.font: itemFont]
+                    )
+                    popUp.menu?.addItem(item)
                 }
+
+                let selectedIndex = fonts.firstIndex { $0.postScriptName == selection.wrappedValue } ?? 0
+                popUp.selectItem(at: selectedIndex)
+                if fonts.indices.contains(selectedIndex),
+                   let font = NSFont(name: fonts[selectedIndex].postScriptName, size: 12) {
+                    popUp.font = font
+                }
+            }
+
+            @objc func selectionDidChange(_ sender: NSPopUpButton) {
+                guard let value = sender.selectedItem?.representedObject as? String else { return }
+                selection.wrappedValue = value
             }
         }
     }
@@ -1470,7 +2207,7 @@ struct ThemeSettingsView: View {
             get: { store.selectedTheme.backgroundOpacity * 100 },
             set: { value in
                 store.updateSelectedTheme { theme in
-                    theme.backgroundOpacity = min(max(value, 5), 100) / 100
+                    theme.backgroundOpacity = min(max(value, 0), 100) / 100
                 }
             }
         )

@@ -17,6 +17,9 @@
 		100000000000000000000109 /* SwiftTerm in Frameworks */ = {isa = PBXBuildFile; productRef = 100000000000000000000A01 /* SwiftTerm */; };
 		10000000000000000000010B /* SidePanelWindowPresenter.swift in Sources */ = {isa = PBXBuildFile; fileRef = 10000000000000000000000B /* SidePanelWindowPresenter.swift */; };
 		10000000000000000000010C /* tutorial-add-host.mov in Resources */ = {isa = PBXBuildFile; fileRef = 10000000000000000000000D /* tutorial-add-host.mov */; };
+		10000000000000000000010D /* tutorial-start.mov in Resources */ = {isa = PBXBuildFile; fileRef = 10000000000000000000000E /* tutorial-start.mov */; };
+		10000000000000000000010E /* tutorial-sync.png in Resources */ = {isa = PBXBuildFile; fileRef = 10000000000000000000000F /* tutorial-sync.png */; };
+		10000000000000000000010F /* tutorial-mark.png in Resources */ = {isa = PBXBuildFile; fileRef = 100000000000000000000010 /* tutorial-mark.png */; };
 		732509E72FD24F0E00184F19 /* Velocity.icon in Resources */ = {isa = PBXBuildFile; fileRef = 732509E62FD24F0E00184F19 /* Velocity.icon */; };
 /* End PBXBuildFile section */
 
@@ -33,6 +36,9 @@
 		10000000000000000000000B /* SidePanelWindowPresenter.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SidePanelWindowPresenter.swift; sourceTree = "<group>"; };
 		10000000000000000000000C /* Velocity.entitlements */ = {isa = PBXFileReference; lastKnownFileType = text.plist.entitlements; path = Velocity.entitlements; sourceTree = "<group>"; };
 		10000000000000000000000D /* tutorial-add-host.mov */ = {isa = PBXFileReference; lastKnownFileType = video.quicktime; path = "tutorial-add-host.mov"; sourceTree = "<group>"; };
+		10000000000000000000000E /* tutorial-start.mov */ = {isa = PBXFileReference; lastKnownFileType = video.quicktime; path = "tutorial-start.mov"; sourceTree = "<group>"; };
+		10000000000000000000000F /* tutorial-sync.png */ = {isa = PBXFileReference; lastKnownFileType = image.png; path = "tutorial-sync.png"; sourceTree = "<group>"; };
+		100000000000000000000010 /* tutorial-mark.png */ = {isa = PBXFileReference; lastKnownFileType = image.png; path = "tutorial-mark.png"; sourceTree = "<group>"; };
 		732509E62FD24F0E00184F19 /* Velocity.icon */ = {isa = PBXFileReference; lastKnownFileType = folder.iconcomposer.icon; path = Velocity.icon; sourceTree = "<group>"; };
 /* End PBXFileReference section */
 
@@ -111,6 +117,9 @@
 			isa = PBXGroup;
 			children = (
 				10000000000000000000000D /* tutorial-add-host.mov */,
+				10000000000000000000000E /* tutorial-start.mov */,
+				10000000000000000000000F /* tutorial-sync.png */,
+				100000000000000000000010 /* tutorial-mark.png */,
 			);
 			path = Tutorial;
 			sourceTree = "<group>";
@@ -181,6 +190,9 @@
 			files = (
 				732509E72FD24F0E00184F19 /* Velocity.icon in Resources */,
 				10000000000000000000010C /* tutorial-add-host.mov in Resources */,
+				10000000000000000000010D /* tutorial-start.mov in Resources */,
+				10000000000000000000010E /* tutorial-sync.png in Resources */,
+				10000000000000000000010F /* tutorial-mark.png in Resources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
@@ -328,7 +340,7 @@
 				CODE_SIGN_ENTITLEMENTS = Velocity/Velocity.entitlements;
 				CODE_SIGN_STYLE = Automatic;
 				COMBINE_HIDPI_IMAGES = YES;
-				CURRENT_PROJECT_VERSION = 1;
+				CURRENT_PROJECT_VERSION = 2;
 				DEVELOPMENT_TEAM = FHXMYC956U;
 				ENABLE_HARDENED_RUNTIME = YES;
 				GENERATE_INFOPLIST_FILE = NO;
@@ -340,7 +352,7 @@
 					"@executable_path/../Frameworks",
 				);
 				MACOSX_DEPLOYMENT_TARGET = 26.0;
-				MARKETING_VERSION = 1.0;
+				MARKETING_VERSION = 1.1.0;
 				PRODUCT_BUNDLE_IDENTIFIER = com.maxhewett.Velocity;
 				PRODUCT_NAME = "$(TARGET_NAME)";
 				SDKROOT = macosx;
@@ -362,7 +374,7 @@
 				CODE_SIGN_ENTITLEMENTS = Velocity/Velocity.entitlements;
 				CODE_SIGN_STYLE = Automatic;
 				COMBINE_HIDPI_IMAGES = YES;
-				CURRENT_PROJECT_VERSION = 1;
+				CURRENT_PROJECT_VERSION = 2;
 				DEVELOPMENT_TEAM = FHXMYC956U;
 				ENABLE_HARDENED_RUNTIME = YES;
 				GENERATE_INFOPLIST_FILE = NO;
@@ -374,7 +386,7 @@
 					"@executable_path/../Frameworks",
 				);
 				MACOSX_DEPLOYMENT_TARGET = 26.0;
-				MARKETING_VERSION = 1.0;
+				MARKETING_VERSION = 1.1.0;
 				PRODUCT_BUNDLE_IDENTIFIER = com.maxhewett.Velocity;
 				PRODUCT_NAME = "$(TARGET_NAME)";
 				SDKROOT = macosx;

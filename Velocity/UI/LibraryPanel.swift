@@ -5,13 +5,15 @@ struct HostsPanel: View {
 
     var body: some View {
         ScrollView {
-            LazyVStack(spacing: 10) {
+            VStack(spacing: 10) {
                 if store.hosts.isEmpty {
                     EmptyPanelState(title: "No hosts", systemImage: "server.rack")
                 }
 
-                ForEach($store.hosts) { $host in
-                    HostEditorRow(host: $host)
+                ForEach(store.hosts) { host in
+                    if let binding = store.binding(for: host) {
+                        HostEditorRow(host: binding)
+                    }
                 }
             }
             .padding(14)
@@ -149,13 +151,14 @@ private struct HistoryRow: View {
 private struct HostEditorRow: View {
     @EnvironmentObject private var store: AppStore
     @Binding var host: SavedHost
+    @State private var isPasswordVisible = false
 
     var body: some View {
         VStack(spacing: 10) {
             HStack {
                 TextField("Name", text: $host.name)
                     .font(.headline)
-                    .textFieldStyle(.plain)
+                    .textFieldStyle(.roundedBorder)
 
                 Spacer()
 
@@ -167,15 +170,84 @@ private struct HostEditorRow: View {
             TextField("Host", text: $host.hostname)
                 .textFieldStyle(.roundedBorder)
 
-            HStack(spacing: 8) {
-                TextField("User", text: $host.username)
+            if host.usesKeyAuthentication {
+                TextField("Port", value: $host.port, formatter: Self.portFormatter)
+                    .textFieldStyle(.roundedBorder)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .help("SSH port")
+
+                HStack(spacing: 8) {
+                    Label(host.publicKey.isEmpty ? "Key generation failed" : "Generated SSH key", systemImage: host.publicKey.isEmpty ? "exclamationmark.triangle" : "key.horizontal")
+                        .font(.caption)
+                        .foregroundStyle(host.publicKey.isEmpty ? Color.orange : Color.secondary)
+
+                    Spacer()
+
+                    if !host.publicKey.isEmpty {
+                        Button {
+                            NSPasteboard.general.clearContents()
+                            NSPasteboard.general.setString(host.publicKey, forType: .string)
+                        } label: {
+                            Image(systemName: "doc.on.doc")
+                                .font(.system(size: 12, weight: .semibold))
+                                .frame(width: 28, height: 28)
+                        }
+                        .buttonStyle(.plain)
+                        .help("Copy public key")
+                    }
+                }
+            } else {
+                HStack(spacing: 8) {
+                    TextField("User", text: $host.username)
+                        .textFieldStyle(.roundedBorder)
+
+                    TextField("Port", value: $host.port, formatter: Self.portFormatter)
+                        .textFieldStyle(.roundedBorder)
+                        .frame(width: 72)
+                        .help("SSH port")
+
+                    Button("22") {
+                        host.port = 22
+                    }
+                    .buttonStyle(.borderless)
+                    .help("Use default SSH port")
+                }
+
+                HStack(spacing: 8) {
+                    Group {
+                        if isPasswordVisible {
+                            TextField("Password", text: $host.password)
+                        } else {
+                            SecureField("Password", text: $host.password)
+                        }
+                    }
                     .textFieldStyle(.roundedBorder)
 
-                Stepper(":\(host.port)", value: $host.port, in: 1...65_535)
-                    .labelsHidden()
-                    .frame(width: 72)
-                    .help("Port \(host.port)")
+                    Button {
+                        isPasswordVisible.toggle()
+                    } label: {
+                        Image(systemName: isPasswordVisible ? "eye.slash" : "eye")
+                            .font(.system(size: 12, weight: .semibold))
+                            .frame(width: 28, height: 28)
+                    }
+                    .buttonStyle(.plain)
+                    .help(isPasswordVisible ? "Hide Password" : "Show Password")
+                }
             }
+
+            if !host.isValidForConnection {
+                Label("Enter a hostname and port before connecting.", systemImage: "exclamationmark.triangle")
+                    .font(.caption)
+                    .foregroundStyle(.orange)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+            }
+
+            Text(host.displaySubtitle)
+                .font(.caption.monospaced())
+                .foregroundStyle(.secondary)
+                .lineLimit(1)
+                .truncationMode(.middle)
+                .frame(maxWidth: .infinity, alignment: .leading)
 
             HStack {
                 Button {
@@ -184,6 +256,7 @@ private struct HostEditorRow: View {
                     Label("Connect", systemImage: "bolt.horizontal.circle")
                 }
                 .buttonStyle(.bordered)
+                .disabled(!host.isValidForConnection)
 
                 Button {
                     store.addSnippet(command: host.sshCommand)
@@ -192,6 +265,7 @@ private struct HostEditorRow: View {
                 }
                 .buttonStyle(.borderless)
                 .help("Save SSH Command")
+                .disabled(!host.isValidForConnection)
 
                 Spacer()
             }
@@ -199,6 +273,15 @@ private struct HostEditorRow: View {
         .padding(12)
         .panelCard()
     }
+
+    private static let portFormatter: NumberFormatter = {
+        let formatter = NumberFormatter()
+        formatter.minimum = 1
+        formatter.maximum = 65_535
+        formatter.allowsFloats = false
+        formatter.usesGroupingSeparator = false
+        return formatter
+    }()
 }
 
 private struct CommandEditorRow: View {
@@ -227,6 +310,45 @@ private struct CommandEditorRow: View {
                 .textFieldStyle(.roundedBorder)
                 .font(.system(.body, design: .monospaced))
 
+            VStack(alignment: .leading, spacing: 8) {
+                HStack {
+                    Label("Variables", systemImage: "curlybraces")
+                        .font(.caption.weight(.semibold))
+                        .foregroundStyle(.secondary)
+
+                    Spacer()
+
+                    Menu {
+                        ForEach(CommandVariablePreset.common) { preset in
+                            Button(preset.name) {
+                                addVariable(preset)
+                            }
+                        }
+                    } label: {
+                        Image(systemName: "plus")
+                            .font(.system(size: 12, weight: .semibold))
+                            .frame(width: 24, height: 24)
+                    }
+                    .menuStyle(.borderlessButton)
+                    .help("Add Variable")
+                }
+
+                if snippet.variables.isEmpty {
+                    Text("Use {{name}} in the command to request input before running.")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                } else {
+                    ForEach($snippet.variables) { $variable in
+                        CommandVariableRow(variable: $variable) {
+                            snippet.variables.removeAll { $0.id == variable.id }
+                        }
+                    }
+                }
+            }
+            .padding(10)
+            .background(Color.white.opacity(0.05))
+            .clipShape(RoundedRectangle(cornerRadius: 7))
+
             HStack {
                 Button {
                     store.runSnippet(snippet)
@@ -254,6 +376,153 @@ private struct CommandEditorRow: View {
             set: { snippet.shortName = CommandSnippet.makeShortName(from: $0) }
         )
     }
+
+    private func addVariable(_ preset: CommandVariablePreset) {
+        if !snippet.variables.contains(where: { $0.name == preset.name }) {
+            snippet.variables.append(CommandVariable(name: preset.name, options: preset.options))
+        }
+
+        let placeholder = "{{\(preset.name)}}"
+        if !snippet.command.contains(placeholder) {
+            snippet.command += snippet.command.isEmpty ? placeholder : " \(placeholder)"
+        }
+    }
+}
+
+private struct CommandVariableRow: View {
+    @Binding var variable: CommandVariable
+    let delete: () -> Void
+
+    var body: some View {
+        VStack(spacing: 6) {
+            HStack(spacing: 8) {
+                TextField("Name", text: variableNameBinding)
+                    .textFieldStyle(.roundedBorder)
+                    .font(.caption.monospaced())
+
+                TextField("Default", text: $variable.defaultValue)
+                    .textFieldStyle(.roundedBorder)
+                    .font(.caption)
+
+                IconButton(systemImage: "trash", role: .destructive, action: delete)
+            }
+
+            TextField("Options, comma separated", text: optionsBinding)
+                .textFieldStyle(.roundedBorder)
+                .font(.caption)
+        }
+    }
+
+    private var variableNameBinding: Binding<String> {
+        Binding(
+            get: { variable.name },
+            set: { value in
+                variable.name = CommandSnippet.makeShortName(from: value)
+            }
+        )
+    }
+
+    private var optionsBinding: Binding<String> {
+        Binding(
+            get: { variable.options.joined(separator: ", ") },
+            set: { value in
+                variable.options = value
+                    .split(separator: ",")
+                    .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
+                    .filter { !$0.isEmpty }
+            }
+        )
+    }
+}
+
+struct CommandVariablePromptView: View {
+    @EnvironmentObject private var store: AppStore
+    @State private var prompt: CommandVariablePrompt
+
+    init(prompt: CommandVariablePrompt) {
+        _prompt = State(initialValue: prompt)
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 16) {
+            HStack {
+                Label(prompt.snippetTitle, systemImage: "curlybraces")
+                    .font(.headline)
+
+                Spacer()
+            }
+
+            VStack(spacing: 10) {
+                ForEach(prompt.variables) { variable in
+                    HStack(spacing: 10) {
+                        Text(variable.name)
+                            .font(.caption.monospaced())
+                            .foregroundStyle(.secondary)
+                            .frame(width: 92, alignment: .leading)
+
+                        if variable.options.isEmpty {
+                            TextField("Value", text: valueBinding(for: variable))
+                                .textFieldStyle(.roundedBorder)
+                        } else {
+                            Picker("", selection: valueBinding(for: variable)) {
+                                ForEach(variable.options, id: \.self) { option in
+                                    Text(option).tag(option)
+                                }
+                            }
+                            .labelsHidden()
+                            .pickerStyle(.menu)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                        }
+                    }
+                }
+            }
+
+            Text(prompt.command)
+                .font(.caption.monospaced())
+                .foregroundStyle(.secondary)
+                .lineLimit(3)
+                .truncationMode(.middle)
+
+            HStack {
+                Spacer()
+
+                Button("Cancel") {
+                    store.cancelVariablePrompt()
+                }
+
+                Button("Run") {
+                    store.runVariablePrompt(prompt)
+                }
+                .keyboardShortcut(.defaultAction)
+            }
+        }
+        .padding(20)
+        .frame(width: 430)
+    }
+
+    private func valueBinding(for variable: CommandVariable) -> Binding<String> {
+        Binding(
+            get: { prompt.values[variable.id] ?? variable.defaultValue },
+            set: { prompt.values[variable.id] = $0 }
+        )
+    }
+}
+
+private struct CommandVariablePreset: Identifiable {
+    let name: String
+    let options: [String]
+    var id: String { name }
+
+    static let common = [
+        CommandVariablePreset(name: "environment", options: ["dev", "staging", "prod"]),
+        CommandVariablePreset(name: "region", options: ["us-east-1", "us-west-2", "eu-west-1", "ap-southeast-2"]),
+        CommandVariablePreset(name: "branch", options: []),
+        CommandVariablePreset(name: "service", options: []),
+        CommandVariablePreset(name: "host", options: []),
+        CommandVariablePreset(name: "namespace", options: ["default", "kube-system"]),
+        CommandVariablePreset(name: "profile", options: []),
+        CommandVariablePreset(name: "path", options: [])
+    ]
 }
 
 private struct EmptyPanelState: View {

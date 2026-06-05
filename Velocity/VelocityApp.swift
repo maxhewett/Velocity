@@ -8,7 +8,7 @@ struct VelocityApp: App {
         WindowGroup {
             ContentView()
                 .environmentObject(store)
-                .frame(minWidth: 980, minHeight: 640)
+                .frame(minWidth: 560, minHeight: 420)
         }
         .windowStyle(.hiddenTitleBar)
         .commands {
