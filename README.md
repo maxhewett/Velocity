@@ -1,3 +1,5 @@
+<img width="150" height="150" alt="Velocity-iOS-Default-1024x1024@1x" src="https://github.com/user-attachments/assets/55640ba7-2021-491d-9c10-52895e901d15" />
+
 # Velocity
 ### Velocity is a lightweight terminal client for macOS, built in Swift for Apple Silicon.
 
@@ -7,30 +9,28 @@
 ![Xcode Project](https://img.shields.io/badge/project-Xcode-blue)
 ![iCloud](https://img.shields.io/badge/sync-iCloud-0A84FF)
 
-Velocity is trying to feel like Terminal.app first: fast, quiet, and familiar. The extra bits are there when you ask for them, rather than sitting around making the window look like a dashboard.
+Velocity feels like Terminal.app first: fast, quiet, and familiar. The extra functionality is there, but doesn't overwhelm.
 
 Its distinguishing features are:
 
 - it opens straight into a real local terminal
-- it has a `Command-/` slash bar for Velocity actions that does not send text to your shell
+- it has a `Command+/` slash bar for Velocity actions that does not send text to your shell
 - it supports saved hosts, saved commands, command history, themes, and settings
 - it uses subtle tabs only when you have more than one session open
 - it has a translucent, themeable window with optional background blur
 - it can sync app data through iCloud, with explicit `.zshrc` upload/download controls
-- it is an Xcode project, not a Swift package
 
-> ! BTW: Velocity is currently built for macOS 26+ on Apple Silicon only.
+> Velocity is currently built for macOS 26+ on Apple Silicon only.
 
 Velocity uses a locally vendored SwiftTerm package for terminal emulation. The local copy includes a small public caret-frame patch so Velocity can anchor inline UI to the actual terminal cursor while still relying on a proper terminal emulator.
 
-![Velocity screenshot placeholder](Docs/velocity-screenshot.png)
+## Screenshots
+<img width="1018" height="727" alt="1" src="https://github.com/user-attachments/assets/522dffd7-8b09-482a-bc59-f0c7c8b9f28f" />
+<img width="1436" height="730" alt="2" src="https://github.com/user-attachments/assets/9a61cd15-4429-457c-a8ff-24487c3ef8bb" />
+
 
 ## Building
 
 Open `Velocity.xcodeproj` in Xcode, select the `Velocity` scheme, and run it on an Apple Silicon Mac with the macOS 26 SDK.
 
 For iCloud sync, enable the iCloud container for `iCloud.com.maxhewett.Velocity` in Signing & Capabilities / Apple Developer before building a signed copy.
-
-## Notes
-
-Velocity is early and moving quickly. The current focus is getting the core terminal feel right before adding heavier workflow features.
